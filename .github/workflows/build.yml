@@ -1,0 +1,131 @@
+name: Unzip, Build & Publish Release - المصحف المحفِّظ الشَّامِل
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch: # يتيح لك تشغيل البناء يدوياً في أي وقت من تبويب Actions
+
+permissions:
+  contents: write # صلاحية أساسية لإنشاء Releases ورفع ملفات APK
+
+jobs:
+  build_and_release:
+    name: Unzip Assets, Build Signed APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. سحب ملفات المستودع
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      # 2. فك ضغط أي ملفات مضغوطة مرفوعة في المستودع تلقائياً
+      - name: 2. Auto-Unzip Project or Assets Archives
+        run: |
+          echo ">>> البحث عن الملفات المضغوطة وفك ضغطها..."
+          for zipfile in *.zip; do
+            if [ -f "$zipfile" ]; then
+              echo ">>> جاري فك ضغط الملف: $zipfile"
+              unzip -o -q "$zipfile" -d .
+              rm -f "$zipfile"
+            fi
+          done
+
+          # فك ضغط خطوط المصحف أو الكتب إذا كانت مضغوطة داخل مجلد assets
+          if [ -d "assets" ]; then
+            find assets -type f -name "*.zip" | while read -r asset_zip; do
+              target_dir=$(dirname "$asset_zip")
+              echo ">>> فك ضغط الأصول: $asset_zip داخل $target_dir"
+              unzip -o -q "$asset_zip" -d "$target_dir"
+              rm -f "$asset_zip"
+            done
+          fi
+
+      # 3. تهيئة بيئة Java 17 المطلوبة لبناء الأندرويد
+      - name: 3. Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # 4. تهيئة Flutter SDK مع تفعيل التخزين المؤقت لتسريع البناء
+      - name: 4. Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+          cache: true
+
+      # 5. التأكد من اكتمال ملفات مشروع Flutter (في حال رفع مجلد lib و pubspec فقط)
+      - name: 5. Ensure Flutter Platform Files Exist
+        run: |
+          if [ ! -f "android/build.gradle" ] && [ ! -f "android/build.gradle.kts" ]; then
+            echo ">>> إنشاء ملفات منصة أندرويد الأساسية..."
+            flutter create . --platforms=android --org com.alfirdaws
+          fi
+
+      # 6. جلب خطوط مجمع الملك فهد للتجويد (QPC V4) إذا لم تكن موجودة
+      - name: 6. Fetch Official KFGQPC Tajweed Fonts
+        env:
+          MUSHAF_FONTS_ZIP_URL: ${{ secrets.MUSHAF_FONTS_ZIP_URL }}
+        run: |
+          if [ -f "scripts/fetch_mushaf_assets.sh" ]; then
+            chmod +x scripts/fetch_mushaf_assets.sh
+            ./scripts/fetch_mushaf_assets.sh
+          fi
+
+      # 7. فك تشفير مفتاح التوقيع الرقمي (Keystore) من أسرار المستودع
+      - name: 7. Configure Android Release Signing
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/alfirdaws_release_keystore.jks
+          cat <<EOF > android/key.properties
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          storeFile=alfirdaws_release_keystore.jks
+          EOF
+
+      # 8. تحميل المكتبات وتوليد أيقونة التطبيق الرسمية
+      - name: 8. Get Packages & Generate Launcher Icons
+        run: |
+          flutter pub get
+          if grep -q "flutter_launcher_icons" pubspec.yaml; then
+            dart run flutter_launcher_icons || true
+          fi
+
+      # 9. بناء نسخ Release النهائية (Universal APK + arm64 APK + PlayStore AAB)
+      - name: 9. Build Release APK & AppBundle
+        run: |
+          flutter build apk --release
+          flutter build apk --release --split-per-abi
+          flutter build appbundle --release
+
+      # 10. تجميع ملفات الإصدار بأسماء واضحة للتحميل المباشر
+      - name: 10. Prepare Release Artifacts
+        run: |
+          mkdir -p release_output
+          cp build/app/outputs/flutter-apk/app-release.apk release_output/AlMushaf-AlMuhaffiz-Universal.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_output/AlMushaf-AlMuhaffiz-arm64.apk
+          cp build/app/outputs/bundle/release/app-release.aab release_output/AlMushaf-AlMuhaffiz-PlayStore.aab
+
+      # 11. نشر الإصدار رسمياً في صفحة GitHub Releases
+      - name: 11. Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
+          body: |
+            ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
+            - **نسخة الهواتف الحديثة (سريعة وخفيفة):** `AlMushaf-AlMuhaffiz-arm64.apk`
+            - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
+            - **حزمة متجر Google Play:** `AlMushaf-AlMuhaffiz-PlayStore.aab`
+
+            🔗 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://vercel.app)
+          files: |
+            release_output/AlMushaf-AlMuhaffiz-Universal.apk
+            release_output/AlMushaf-AlMuhaffiz-arm64.apk
+            release_output/AlMushaf-AlMuhaffiz-PlayStore.aab
+          draft: false
+          prerelease: false
