@@ -46,7 +46,7 @@ jobs:
           fi
 
       - name: 3. Setup Java 17
-        uses: actions/setup-java@v4
+        uses: setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -58,7 +58,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: 5. Rebuild Modern Android v2 Embedding & Patch Dart
+      - name: 5. Rebuild Modern Android v2 & Upgrade Kotlin
         run: |
           if [ -f "lib/screens/mushaf_reader_screen.dart" ]; then
             sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g' lib/screens/mushaf_reader_screen.dart
@@ -67,15 +67,24 @@ jobs:
           rm -rf android
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
 
+          # تحديث إصدار Kotlin في settings.gradle إلى 1.9.24 لحل تعارض المكتبات
+          SETTINGS_GRADLE=$(ls android/settings.gradle* | head -n 1)
+          sed -i 's/org\.jetbrains\.kotlin\.android" version "[^"]*"/org.jetbrains.kotlin.android" version "1.9.24"/g' "$SETTINGS_GRADLE"
+          sed -i "s/org\.jetbrains\.kotlin\.android' version '[^']*'/org.jetbrains.kotlin.android' version '1.9.24'/g" "$SETTINGS_GRADLE"
+
+          # ضبط اسم التطبيق بالعربية والصلاحيات في AndroidManifest.xml
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           sed -i 's/android:label="[^"]*"/android:label="المصحف المحفِّظ الشَّامِل"/' "$MANIFEST"
           sed -i 's/<application/<application android:supportsRtl="true" android:usesCleartextTraffic="true"/' "$MANIFEST"
           sed -i '/<manifest/a \    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>' "$MANIFEST"
 
+          # ضبط minSdk إلى 23 و compileSdk إلى 34
           APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' "$APP_GRADLE"
           sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' "$APP_GRADLE"
           sed -i 's/minSdkVersion [0-9]*/minSdkVersion 23/g' "$APP_GRADLE"
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 34/g' "$APP_GRADLE"
+          sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 34/g' "$APP_GRADLE"
 
       - name: 6. Fetch Official KFGQPC Tajweed Fonts
         env:
