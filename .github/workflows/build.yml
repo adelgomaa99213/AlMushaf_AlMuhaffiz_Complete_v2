@@ -28,12 +28,10 @@ jobs:
             fi
           done
 
-          # في حال فُك الضغط داخل مجلد فرعي واحد، انقل محتوياته للجذر
           if [ ! -f "pubspec.yaml" ]; then
             PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" | head -n 1)
             if [ -n "$PUBSPEC_PATH" ]; then
               SUBDIR=$(dirname "$PUBSPEC_PATH")
-              echo ">>> نقل ملفات المشروع من $SUBDIR إلى الجذر..."
               cp -rn "$SUBDIR"/* . 2>/dev/null || true
               cp -rn "$SUBDIR"/.[!.]* . 2>/dev/null || true
             fi
@@ -60,11 +58,24 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: 5. Ensure Flutter Platform Files Exist
+      - name: 5. Auto-Patch Dart & Gradle Compatibility
         run: |
-          if [ ! -f "android/build.gradle" ] && [ ! -f "android/build.gradle.kts" ]; then
-            echo ">>> إنشاء ملفات منصة أندرويد الأساسية..."
-            flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
+          # 1. تصحيح FloatingActionButton.mini إلى FloatingActionButton.small
+          if [ -f "lib/screens/mushaf_reader_screen.dart" ]; then
+            sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g' lib/screens/mushaf_reader_screen.dart
+          fi
+
+          # 2. تحديث إصدار Kotlin إلى 1.9.24 وتحديث compileSdk إلى 34 لمنع تعارض المكتبات
+          if [ -f "android/build.gradle" ]; then
+            sed -i "s/ext\.kotlin_version = .*/ext.kotlin_version = '1.9.24'/g" android/build.gradle
+            sed -i "s/kotlin-gradle-plugin:1\.[0-9.]*/kotlin-gradle-plugin:1.9.24/g" android/build.gradle
+          fi
+
+          if [ -f "android/app/build.gradle" ]; then
+            sed -i 's/compileSdkVersion [0-9]*/compileSdkVersion 34/g' android/app/build.gradle
+            sed -i 's/compileSdk = [0-9]*/compileSdk = 34/g' android/app/build.gradle
+            sed -i 's/targetSdkVersion [0-9]*/targetSdkVersion 34/g' android/app/build.gradle
+            sed -i 's/targetSdk = [0-9]*/targetSdk = 34/g' android/app/build.gradle
           fi
 
       - name: 6. Fetch Official KFGQPC Tajweed Fonts
