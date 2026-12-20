@@ -27,6 +27,18 @@ jobs:
               rm -f "$zipfile"
             fi
           done
+
+          # في حال فُك الضغط داخل مجلد فرعي واحد، انقل محتوياته للجذر
+          if [ ! -f "pubspec.yaml" ]; then
+            PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" | head -n 1)
+            if [ -n "$PUBSPEC_PATH" ]; then
+              SUBDIR=$(dirname "$PUBSPEC_PATH")
+              echo ">>> نقل ملفات المشروع من $SUBDIR إلى الجذر..."
+              cp -rn "$SUBDIR"/* . 2>/dev/null || true
+              cp -rn "$SUBDIR"/.[!.]* . 2>/dev/null || true
+            fi
+          fi
+
           if [ -d "assets" ]; then
             find assets -type f -name "*.zip" | while read -r asset_zip; do
               target_dir=$(dirname "$asset_zip")
@@ -51,7 +63,8 @@ jobs:
       - name: 5. Ensure Flutter Platform Files Exist
         run: |
           if [ ! -f "android/build.gradle" ] && [ ! -f "android/build.gradle.kts" ]; then
-            flutter create . --platforms=android --org com.alfirdaws
+            echo ">>> إنشاء ملفات منصة أندرويد الأساسية..."
+            flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
           fi
 
       - name: 6. Fetch Official KFGQPC Tajweed Fonts
@@ -79,8 +92,6 @@ jobs:
           storeFile=alfirdaws_release_keystore.jks
           EOF
             echo ">>> تم إعداد التوقيع الرقمي بنجاح."
-          else
-            echo ">>> تنبيه: لم يتم العثور على KEYSTORE_BASE64، سيتم البناء بدون توقيع."
           fi
 
       - name: 8. Get Packages & Generate Launcher Icons
