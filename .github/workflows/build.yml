@@ -60,6 +60,7 @@ jobs:
 
       - name: 5. Rebuild Modern Android v2 & Upgrade Kotlin
         run: |
+          mkdir -p assets/db assets/fonts assets/books
           if [ -f "lib/screens/mushaf_reader_screen.dart" ]; then
             sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g' lib/screens/mushaf_reader_screen.dart
           fi
@@ -92,20 +93,38 @@ jobs:
             ./scripts/fetch_mushaf_assets.sh
           fi
 
-      - name: 7. Configure Android Release Signing
+      - name: 7. Configure Android Release Signing Using Settings Password
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/alfirdaws_release_keystore.jks
-            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=alfirdaws_release_keystore.jks\n" "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+          STORE_PASS="${KEYSTORE_PASSWORD:-AlFirdaws@2026SecureKey}"
+          KEY_PASS="${KEY_PASSWORD:-$STORE_PASS}"
+          ALIAS_NAME="${KEY_ALIAS:-alfirdaws_mushaf_key}"
 
-            APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
-            if [[ "$APP_GRADLE" == *.kts ]]; then
-              cat << 'EOF' >> "$APP_GRADLE"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > android/app/alfirdaws_release_keystore.jks
+          fi
+
+          if ! keytool -list -keystore android/app/alfirdaws_release_keystore.jks -storepass "$STORE_PASS" -alias "$ALIAS_NAME" >/dev/null 2>&1; then
+            echo ">>> جاري إنشاء مفتاح توقيع جديد متطابق مع كلمة المرور المكتوبة في الإعدادات..."
+            rm -f android/app/alfirdaws_release_keystore.jks
+            keytool -genkeypair -v \
+              -keystore android/app/alfirdaws_release_keystore.jks \
+              -alias "$ALIAS_NAME" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Al-Firdaws, OU=Islamic Apps, O=Al-Firdaws, L=Cairo, S=Egypt, C=EG"
+          fi
+
+          printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=alfirdaws_release_keystore.jks\n" "$STORE_PASS" "$KEY_PASS" "$ALIAS_NAME" > android/key.properties
+
+          APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
+          if [[ "$APP_GRADLE" == *.kts ]]; then
+            cat << 'EOF' >> "$APP_GRADLE"
 
           import java.util.Properties
           import java.io.FileInputStream
@@ -130,8 +149,8 @@ jobs:
               }
           }
           EOF
-            else
-              cat << 'EOF' >> "$APP_GRADLE"
+          else
+            cat << 'EOF' >> "$APP_GRADLE"
 
           def keystoreProperties = new Properties()
           def keystorePropertiesFile = rootProject.file('key.properties')
@@ -154,9 +173,8 @@ jobs:
               }
           }
           EOF
-            fi
-            echo ">>> تم إعداد التوقيع الرقمي بنجاح."
           fi
+          echo ">>> تم تطبيق كلمة المرور وتجهيز التوقيع الرقمي بنجاح."
 
       - name: 8. Get Packages & Generate Launcher Icons
         run: |
