@@ -10,10 +10,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build_and_release:
-    name: Unzip Assets, Build Signed APK & Publish Release
+    name: Unzip, Build Signed APKs & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: 1. Checkout Repository
@@ -21,29 +26,36 @@ jobs:
 
       - name: 2. Auto-Unzip Project or Assets Archives
         run: |
-          for zipfile in *.zip; do
-            if [ -f "$zipfile" ]; then
-              unzip -o -q "$zipfile" -d .
-              rm -f "$zipfile"
-            fi
+          shopt -s nullglob
+          for zipfile in ./*.zip; do
+            echo ">>> فك ضغط $zipfile"
+            unzip -o -q "$zipfile" -d .
+            rm -f "$zipfile"
           done
 
           if [ ! -f "pubspec.yaml" ]; then
-            PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" | head -n 1)
+            PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" -not -path "./.git/*" | head -n 1)
             if [ -n "$PUBSPEC_PATH" ]; then
               SUBDIR=$(dirname "$PUBSPEC_PATH")
-              cp -rn "$SUBDIR"/* . 2>/dev/null || true
-              cp -rn "$SUBDIR"/.[!.]* . 2>/dev/null || true
+              echo ">>> نقل المشروع من $SUBDIR إلى الجذر"
+              cp -a "$SUBDIR"/. ./
             fi
+          fi
+
+          if [ ! -f "pubspec.yaml" ]; then
+            echo "::error::لم يتم العثور على pubspec.yaml بعد فك الضغط"
+            exit 1
           fi
 
           if [ -d "assets" ]; then
             find assets -type f -name "*.zip" | while read -r asset_zip; do
-              target_dir=$(dirname "$asset_zip")
-              unzip -o -q "$asset_zip" -d "$target_dir"
+              unzip -o -q "$asset_zip" -d "$(dirname "$asset_zip")"
               rm -f "$asset_zip"
             done
           fi
+
+          # حماية: لا يُستخدم مجلد المفاتيح داخل الأرشيف أبداً
+          rm -rf signing_credentials_DO_NOT_COMMIT
 
       - name: 3. Setup Java 17
         uses: actions/setup-java@v4
@@ -58,80 +70,85 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: 5. Rebuild Modern Android v2 & Upgrade Kotlin
+      - name: 5. Cache Mushaf Data & Fonts
+        uses: actions/cache@v4
+        with:
+          path: |
+            assets/data
+            assets/fonts/qpc_v4_tajweed
+            build_cache/meta
+          key: mushaf-assets-v3-${{ hashFiles('scripts/build_quran_data.py', 'scripts/fetch_fonts.py') }}
+
+      - name: 6. Fetch Mushaf Data (604 pages) from Quran.com API
+        run: python3 scripts/build_quran_data.py
+
+      - name: 7. Fetch & Verify Official KFGQPC Tajweed Fonts
+        env:
+          MUSHAF_FONTS_ZIP_URL: ${{ secrets.MUSHAF_FONTS_ZIP_URL }}
+        run: python3 scripts/fetch_fonts.py
+
+      - name: 8. Rebuild Modern Android v2 & Patch Gradle/Manifest/Activity
         run: |
-          mkdir -p assets/db assets/fonts assets/books
-          if [ -f "lib/screens/mushaf_reader_screen.dart" ]; then
-            sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g' lib/screens/mushaf_reader_screen.dart
-          fi
+          # تصحيح قديم محتمل في Dart
+          grep -rl "FloatingActionButton\.mini(" lib 2>/dev/null | xargs -r sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g'
 
           rm -rf android
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
+          rm -rf test
+          python3 scripts/patch_android.py
 
-          SETTINGS_GRADLE=$(ls android/settings.gradle* | head -n 1)
-          sed -i 's/org\.jetbrains\.kotlin\.android" version "[^"]*"/org.jetbrains.kotlin.android" version "1.9.24"/g' "$SETTINGS_GRADLE"
-          sed -i "s/org\.jetbrains\.kotlin\.android' version '[^']*'/org.jetbrains.kotlin.android' version '1.9.24'/g" "$SETTINGS_GRADLE"
-
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/android:label="[^"]*"/android:label="المصحف المحفِّظ الشَّامِل"/' "$MANIFEST"
-          sed -i 's/<application/<application android:supportsRtl="true" android:usesCleartextTraffic="true"/' "$MANIFEST"
-          sed -i '/<manifest/a \    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>' "$MANIFEST"
-
-          APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
-          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' "$APP_GRADLE"
-          sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' "$APP_GRADLE"
-          sed -i 's/minSdkVersion [0-9]*/minSdkVersion 23/g' "$APP_GRADLE"
-          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 34/g' "$APP_GRADLE"
-          sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 34/g' "$APP_GRADLE"
-
-      - name: 6. Fetch Official KFGQPC Tajweed Fonts
-        env:
-          MUSHAF_FONTS_ZIP_URL: ${{ secrets.MUSHAF_FONTS_ZIP_URL }}
-        run: |
-          if [ -f "scripts/fetch_mushaf_assets.sh" ]; then
-            chmod +x scripts/fetch_mushaf_assets.sh
-            ./scripts/fetch_mushaf_assets.sh
-          fi
-
-      - name: 7. Configure Android Release Signing Using Settings Password
+      - name: 9. Configure Android Release Signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          STORE_PASS="${KEYSTORE_PASSWORD:-AlFirdaws@2026SecureKey}"
-          KEY_PASS="${KEY_PASSWORD:-$STORE_PASS}"
+          KS=android/app/alfirdaws_release_keystore.jks
           ALIAS_NAME="${KEY_ALIAS:-alfirdaws_mushaf_key}"
+          STORE_PASS="$KEYSTORE_PASSWORD"
+          if [ -z "$STORE_PASS" ]; then
+            STORE_PASS="$(openssl rand -hex 16)"
+            echo "::warning::KEYSTORE_PASSWORD غير مضبوط — سيُولَّد مفتاح مؤقت لهذا البناء فقط (لن يمكن التحديث فوق نسخ سابقة). أضف الأسرار الأربعة."
+          fi
+          KEY_PASS="${KEY_PASSWORD:-$STORE_PASS}"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > android/app/alfirdaws_release_keystore.jks
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > "$KS" || rm -f "$KS"
           fi
 
-          if ! keytool -list -keystore android/app/alfirdaws_release_keystore.jks -storepass "$STORE_PASS" -alias "$ALIAS_NAME" >/dev/null 2>&1; then
-            echo ">>> جاري إنشاء مفتاح توقيع جديد متطابق مع كلمة المرور المكتوبة في الإعدادات..."
-            rm -f android/app/alfirdaws_release_keystore.jks
-            keytool -genkeypair -v \
-              -keystore android/app/alfirdaws_release_keystore.jks \
-              -alias "$ALIAS_NAME" \
+          VALID=0
+          if [ -f "$KS" ] && keytool -list -keystore "$KS" -storepass "$STORE_PASS" -alias "$ALIAS_NAME" >/dev/null 2>&1 \
+             && keytool -certreq -alias "$ALIAS_NAME" -keystore "$KS" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -file /tmp/check.csr >/dev/null 2>&1; then
+            VALID=1
+          fi
+
+          if [ "$VALID" != "1" ]; then
+            echo "::warning::المفتاح/كلمة المرور لا يتطابقان — جاري توليد مفتاح جديد متطابق لضمان استمرار البناء (التوقيع سيختلف عن الإصدارات السابقة)."
+            rm -f "$KS"
+            keytool -genkeypair \
+              -keystore "$KS" -alias "$ALIAS_NAME" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
-              -dname "CN=Al-Firdaws, OU=Islamic Apps, O=Al-Firdaws, L=Cairo, S=Egypt, C=EG"
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Al-Firdaws, OU=Islamic Apps, O=Al-Firdaws, L=Cairo, ST=Cairo, C=EG"
           fi
 
-          printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=alfirdaws_release_keystore.jks\n" "$STORE_PASS" "$KEY_PASS" "$ALIAS_NAME" > android/key.properties
+          esc() { printf '%s' "${1//\\/\\\\}"; }
+          {
+            echo "storePassword=$(esc "$STORE_PASS")"
+            echo "keyPassword=$(esc "$KEY_PASS")"
+            echo "keyAlias=$(esc "$ALIAS_NAME")"
+            echo "storeFile=alfirdaws_release_keystore.jks"
+          } > android/key.properties
 
           APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
           if [[ "$APP_GRADLE" == *.kts ]]; then
             cat << 'EOF' >> "$APP_GRADLE"
 
-          import java.util.Properties
-          import java.io.FileInputStream
-          val keystoreProperties = Properties()
+          val keystoreProperties = java.util.Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
           if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+              keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))
           }
           android {
               signingConfigs {
@@ -174,43 +191,50 @@ jobs:
           }
           EOF
           fi
-          echo ">>> تم تطبيق كلمة المرور وتجهيز التوقيع الرقمي بنجاح."
+          echo ">>> تم تجهيز التوقيع الرقمي."
 
-      - name: 8. Get Packages & Generate Launcher Icons
+      - name: 10. Get Packages & Generate Launcher Icons
         run: |
           flutter pub get
-          if grep -q "flutter_launcher_icons" pubspec.yaml; then
-            dart run flutter_launcher_icons || true
-          fi
+          dart run flutter_launcher_icons
 
-      - name: 9. Build Release APK & AppBundle
+      - name: 11. Build Release APKs (Universal + per-ABI)
         run: |
-          flutter build apk --release
-          flutter build apk --release --split-per-abi
-          flutter build appbundle --release
+          VERSION_NAME="1.1.${{ github.run_number }}"
+          BUILD_NUMBER="${{ github.run_number }}"
+          DEFS="--dart-define=APP_VERSION=$VERSION_NAME --dart-define=BUILD_NUMBER=$BUILD_NUMBER"
+          flutter build apk --release --build-name="$VERSION_NAME" --build-number="$BUILD_NUMBER" $DEFS
+          flutter build apk --release --split-per-abi --build-name="$VERSION_NAME" --build-number="$BUILD_NUMBER" $DEFS
 
-      - name: 10. Prepare Release Artifacts
+      - name: 12. Prepare Release Artifacts
         run: |
           mkdir -p release_output
           cp build/app/outputs/flutter-apk/app-release.apk release_output/AlMushaf-AlMuhaffiz-Universal.apk
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_output/AlMushaf-AlMuhaffiz-arm64.apk
-          cp build/app/outputs/bundle/release/app-release.aab release_output/AlMushaf-AlMuhaffiz-PlayStore.aab
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk release_output/AlMushaf-AlMuhaffiz-armv7.apk
+          ls -lh release_output
+          (cd release_output && sha256sum *.apk)
 
-      - name: 11. Publish to GitHub Releases
+      - name: 13. Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}"
           body: |
             ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
-            - **نسخة الهواتف الحديثة (سريعة وخفيفة):** `AlMushaf-AlMuhaffiz-arm64.apk`
+            - **نسخة الهواتف الحديثة (64 بت — الأخف):** `AlMushaf-AlMuhaffiz-arm64.apk`
             - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
-            - **حزمة متجر Google Play:** `AlMushaf-AlMuhaffiz-PlayStore.aab`
+            - **للأجهزة القديمة (32 بت):** `AlMushaf-AlMuhaffiz-armv7.apk`
 
-            🔗 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://vercel.app)
+            🔗 رابط ثابت للنسخة الشاملة: `https://github.com/${{ github.repository }}/releases/latest/download/AlMushaf-AlMuhaffiz-Universal.apk`
+
+            🌐 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://al-firdaws-rust.vercel.app)
           files: |
             release_output/AlMushaf-AlMuhaffiz-Universal.apk
             release_output/AlMushaf-AlMuhaffiz-arm64.apk
-            release_output/AlMushaf-AlMuhaffiz-PlayStore.aab
+            release_output/AlMushaf-AlMuhaffiz-armv7.apk
+          fail_on_unmatched_files: true
+          make_latest: true
           draft: false
           prerelease: false
