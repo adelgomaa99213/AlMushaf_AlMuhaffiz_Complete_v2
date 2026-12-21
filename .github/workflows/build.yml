@@ -101,10 +101,18 @@ jobs:
           rm -rf test
           python3 scripts/patch_android.py
 
-          # تحديث إصدار Android Gradle Plugin إلى 8.2.2 ورفع compileSdk إلى 35
+          # 1. تحديث إصدار Android Gradle Plugin إلى 8.2.2 ورفع compileSdk إلى 35
           find android -maxdepth 1 -name "settings.gradle*" -exec sed -i -E 's/(com\.android\.application["'\''] version ["'\''])8\.[0-9]+\.[0-9]+/\18.2.2/g' {} +
           find android/app -maxdepth 1 -name "build.gradle*" -exec sed -i -E 's/compileSdk\s*=?\s*(flutter\.compileSdkVersion|[0-9]+)/compileSdk = 35/g' {} +
           find android/app -maxdepth 1 -name "build.gradle*" -exec sed -i -E 's/compileSdkVersion\s+(flutter\.compileSdkVersion|[0-9]+)/compileSdkVersion 35/g' {} +
+
+          # 2. تحديث Gradle Wrapper إلى 8.4 ليتوافق مع Java 17 و AGP 8.2.2
+          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-all\.zip/gradle-8.4-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-bin\.zip/gradle-8.4-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+
+          # 3. تعطيل Jetifier لحل خطأ Unsupported class file major version 65
+          sed -i 's/android.enableJetifier=true/android.enableJetifier=false/g' android/gradle.properties
+          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=false" >> android/gradle.properties
 
           # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
@@ -228,12 +236,3 @@ jobs:
           (cd release_output && sha256sum *.apk)
 
       - name: 13. Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}
-          target_commitish: ${{ github.sha }}
-          name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}"
-          body: |
-            ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
-            - **نسخة الهواتف الحديثة (64 بت — الأخف):** `AlMushaf-AlMuhaffiz-arm64.apk`
-            - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
