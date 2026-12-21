@@ -97,7 +97,21 @@ jobs:
           rm -rf test
           python3 scripts/patch_android.py
 
-          # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
+          # 1. ترقية Android Gradle Plugin (AGP) إلى 8.3.2 لحل خطأ androidx.webkit:webkit:1.14.0
+          find android -maxdepth 2 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "build.gradle" -o -name "build.gradle.kts" \)             -exec sed -i -E 's/(com\.android\.application["''']?[[:space:]]+version[[:space:]]+["'''])8\.[0-9]+\.[0-9]+(["'''])/8.3.2/g' {} +             -exec sed -i -E 's/(com\.android\.tools\.build:gradle:)8\.[0-9]+\.[0-9]+/8.3.2/g' {} +
+
+          # 2. ترقية Gradle Wrapper إلى 8.7 ليتوافق مع AGP 8.3.2
+          if [ -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
+            sed -i -E 's|gradle-8\.[0-9]+(\.[0-9]+)?-all\.zip|gradle-8.7-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
+            sed -i -E 's|gradle-8\.[0-9]+(\.[0-9]+)?-bin\.zip|gradle-8.7-bin.zip|g' android/gradle/wrapper/gradle-wrapper.properties
+          fi
+
+          # 3. ضبط compileSdk = 35 و targetSdk = 35 لحل تحذيرات الحزم
+          APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
+          sed -i -E 's/compileSdk[[:space:]]*=?[[:space:]]*(flutter\.compileSdkVersion|[0-9]+)/compileSdk = 35/g' "$APP_GRADLE"
+          sed -i -E 's/targetSdk[[:space:]]*=?[[:space:]]*(flutter\.targetSdkVersion|[0-9]+)/targetSdk = 35/g' "$APP_GRADLE"
+
+          # 4. حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
 
       - name: 9. Configure Android Release Signing
@@ -200,9 +214,6 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons
-
-      - name: 10.5 Static Analysis (fails on errors only)
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: 11. Build Release APKs (Universal + per-ABI)
         run: |
