@@ -70,6 +70,13 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: 4.5 Static Analysis (fails fast, on errors only)
+        run: |
+          # تصحيح قديم محتمل في Dart
+          grep -rl "FloatingActionButton\.mini(" lib 2>/dev/null | xargs -r sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g'
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: 5. Cache Mushaf Data & Fonts
         uses: actions/cache@v4
         with:
@@ -89,96 +96,13 @@ jobs:
 
       - name: 8. Rebuild Modern Android v2 & Patch Gradle/Manifest/Activity
         run: |
-          # تصحيح قديم محتمل في Dart
-          grep -rl "FloatingActionButton\.mini(" lib 2>/dev/null | xargs -r sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g'
-
           rm -rf android
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
           rm -rf test
           python3 scripts/patch_android.py
 
-          # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) — بـ Python لتفادي أخطاء اقتباس sed
-          python3 - <<'PY'
-          import glob
-          ITEM = '<item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'
-          files = glob.glob('android/app/src/main/res/values*/styles.xml')
-          if not files:
-              raise SystemExit('::error::لم يتم العثور على styles.xml')
-          for f in files:
-              s = open(f, encoding='utf-8').read()
-              if 'windowLayoutInDisplayCutoutMode' in s:
-                  continue
-              s = s.replace('</style>', ITEM + '\n    </style>')
-              open(f, 'w', encoding='utf-8').write(s)
-              print('cutout patched ->', f)
-          PY
-
-      - name: 8.5 Upgrade Android Toolchain (compileSdk 35 / AGP 8.7.3 / Gradle 8.10.2 / Kotlin 2.1.0)
-        run: |
-          # إصلاح: الإضافات تتطلب compileSdk 35 و androidx.webkit 1.14.0 يتطلب Android Gradle Plugin 8.1.1 أو أحدث
-          python3 - <<'PY'
-          import glob, os, re
-
-          COMPILE_SDK = '35'
-          AGP = '8.7.3'
-          GRADLE = '8.10.2'
-          KOTLIN = '2.1.0'
-
-          def ver(v):
-              return tuple(int(x) for x in re.findall(r'\d+', v)[:3])
-
-          def bump(match, target):
-              # لا نُنزل أي إصدار أحدث موجود بالفعل
-              current = match.group(2)
-              return match.group(1) + (target if ver(current) < ver(target) else current)
-
-          def patch(path, fn):
-              if not os.path.isfile(path):
-                  return
-              old = open(path, encoding='utf-8').read()
-              new = fn(old)
-              if new != old:
-                  open(path, 'w', encoding='utf-8').write(new)
-                  print('patched ->', path)
-
-          # 1) compileSdk = 35 في ملف التطبيق
-          def app_gradle(s):
-              return re.sub(r'(?m)^(\s*)compileSdk(?:Version)?\b.*$',
-                            lambda m: m.group(1) + 'compileSdk = ' + COMPILE_SDK, s)
-
-          # 2) إصدار Android Gradle Plugin و Kotlin (الصيغة الحديثة plugins والصيغة القديمة buildscript)
-          def plugins(s):
-              s = re.sub(r'''(id\s*\(?\s*["']com\.android\.(?:application|library)["']\s*\)?\s*version\s*\(?\s*["'])([^"']+)''',
-                         lambda m: bump(m, AGP), s)
-              s = re.sub(r'''(id\s*\(?\s*["']org\.jetbrains\.kotlin\.android["']\s*\)?\s*version\s*\(?\s*["'])([^"']+)''',
-                         lambda m: bump(m, KOTLIN), s)
-              s = re.sub(r'''(com\.android\.tools\.build:gradle:)(\d[\w.\-]*)''',
-                         lambda m: bump(m, AGP), s)
-              s = re.sub(r'''(kotlin_version\s*=\s*["'])(\d[^"']*)''',
-                         lambda m: bump(m, KOTLIN), s)
-              return s
-
-          # 3) إصدار Gradle نفسه
-          def wrapper(s):
-              return re.sub(r'(distributionUrl=.*?/gradle-)(\d+(?:\.\d+)*)',
-                            lambda m: bump(m, GRADLE), s)
-
-          for f in glob.glob('android/app/build.gradle*'):
-              patch(f, app_gradle)
-          for f in glob.glob('android/settings.gradle*') + glob.glob('android/build.gradle*'):
-              patch(f, plugins)
-          patch('android/gradle/wrapper/gradle-wrapper.properties', wrapper)
-
-          # تحقق (تحذير فقط — لا يوقف البناء)
-          app = ''.join(open(f, encoding='utf-8').read() for f in glob.glob('android/app/build.gradle*'))
-          if not re.search(r'compileSdk\s*=\s*' + COMPILE_SDK, app):
-              print('::warning::لم يتم ضبط compileSdk على ' + COMPILE_SDK + ' — راجع android/app/build.gradle')
-          PY
-
-          echo ">>> إعدادات البناء بعد الترقية:"
-          grep -nE "compileSdk|com\.android\.application|kotlin\.android|com\.android\.tools\.build|kotlin_version" \
-            android/app/build.gradle* android/settings.gradle* android/build.gradle* 2>/dev/null || true
-          grep -n "distributionUrl" android/gradle/wrapper/gradle-wrapper.properties || true
+          # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
+          find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
 
       - name: 9. Configure Android Release Signing
         env:
@@ -280,9 +204,6 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons
-
-      - name: 10.5 Static Analysis (fails on errors only)
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: 11. Build Release APKs (Universal + per-ABI)
         run: |
