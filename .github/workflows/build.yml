@@ -66,7 +66,7 @@ jobs:
       - name: 4. Setup Flutter SDK
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.27.4'
           channel: 'stable'
           cache: true
 
@@ -96,6 +96,9 @@ jobs:
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
           rm -rf test
           python3 scripts/patch_android.py
+
+          # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
+          find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
 
       - name: 9. Configure Android Release Signing
         env:
@@ -197,6 +200,9 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons
+
+      - name: 10.5 Static Analysis (fails on errors only)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: 11. Build Release APKs (Universal + per-ABI)
         run: |
