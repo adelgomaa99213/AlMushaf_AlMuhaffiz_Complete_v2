@@ -101,6 +101,11 @@ jobs:
           rm -rf test
           python3 scripts/patch_android.py
 
+          # تحديث إصدار Android Gradle Plugin إلى 8.2.2 ورفع compileSdk إلى 35
+          find android -maxdepth 1 -name "settings.gradle*" -exec sed -i -E 's/(com\.android\.application["'\''] version ["'\''])8\.[0-9]+\.[0-9]+/\18.2.2/g' {} +
+          find android/app -maxdepth 1 -name "build.gradle*" -exec sed -i -E 's/compileSdk\s*=?\s*(flutter\.compileSdkVersion|[0-9]+)/compileSdk = 35/g' {} +
+          find android/app -maxdepth 1 -name "build.gradle*" -exec sed -i -E 's/compileSdkVersion\s+(flutter\.compileSdkVersion|[0-9]+)/compileSdkVersion 35/g' {} +
+
           # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
 
@@ -232,16 +237,3 @@ jobs:
             ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
             - **نسخة الهواتف الحديثة (64 بت — الأخف):** `AlMushaf-AlMuhaffiz-arm64.apk`
             - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
-            - **للأجهزة القديمة (32 بت):** `AlMushaf-AlMuhaffiz-armv7.apk`
-
-            🔗 رابط ثابت للنسخة الشاملة: `https://github.com/${{ github.repository }}/releases/latest/download/AlMushaf-AlMuhaffiz-Universal.apk`
-
-            🌐 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://al-firdaws-rust.vercel.app)
-          files: |
-            release_output/AlMushaf-AlMuhaffiz-Universal.apk
-            release_output/AlMushaf-AlMuhaffiz-arm64.apk
-            release_output/AlMushaf-AlMuhaffiz-armv7.apk
-          fail_on_unmatched_files: true
-          make_latest: true
-          draft: false
-          prerelease: false
