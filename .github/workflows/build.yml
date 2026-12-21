@@ -1,8 +1,9 @@
-name: Unzip, Build & Publish Release - المصحف المحفِّظ الشَّامِل
+name: Unzip Build and Publish Release - AlMushaf AlMuhaffiz
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -16,7 +17,7 @@ concurrency:
 
 jobs:
   build_and_release:
-    name: Unzip, Build Signed APKs & Publish Release
+    name: Unzip Build Signed APKs and Publish Release
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -28,7 +29,7 @@ jobs:
         run: |
           shopt -s nullglob
           for zipfile in ./*.zip; do
-            echo ">>> فك ضغط $zipfile"
+            echo ">>> Unzipping $zipfile"
             unzip -o -q "$zipfile" -d .
             rm -f "$zipfile"
           done
@@ -37,13 +38,13 @@ jobs:
             PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" -not -path "./.git/*" | head -n 1)
             if [ -n "$PUBSPEC_PATH" ]; then
               SUBDIR=$(dirname "$PUBSPEC_PATH")
-              echo ">>> نقل المشروع من $SUBDIR إلى الجذر"
+              echo ">>> Moving project from $SUBDIR to root"
               cp -a "$SUBDIR"/. ./
             fi
           fi
 
           if [ ! -f "pubspec.yaml" ]; then
-            echo "::error::لم يتم العثور على pubspec.yaml بعد فك الضغط"
+            echo "::error::pubspec.yaml not found after unzip"
             exit 1
           fi
 
@@ -54,7 +55,6 @@ jobs:
             done
           fi
 
-          # حماية: لا يُستخدم مجلد المفاتيح داخل الأرشيف أبداً
           rm -rf signing_credentials_DO_NOT_COMMIT
 
       - name: 3. Setup Java 17
@@ -70,7 +70,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: 5. Cache Mushaf Data & Fonts
+      - name: 5. Cache Mushaf Data and Fonts
         uses: actions/cache@v4
         with:
           path: |
@@ -82,14 +82,13 @@ jobs:
       - name: 6. Fetch Mushaf Data (604 pages) from Quran.com API
         run: python3 scripts/build_quran_data.py
 
-      - name: 7. Fetch & Verify Official KFGQPC Tajweed Fonts
+      - name: 7. Fetch and Verify Official KFGQPC Tajweed Fonts
         env:
           MUSHAF_FONTS_ZIP_URL: ${{ secrets.MUSHAF_FONTS_ZIP_URL }}
         run: python3 scripts/fetch_fonts.py
 
-      - name: 8. Rebuild Modern Android v2 & Patch Gradle/Manifest/Activity
+      - name: 8. Rebuild Modern Android v2 and Patch Gradle
         run: |
-          # تصحيح قديم محتمل في Dart
           grep -rl "FloatingActionButton\.mini(" lib 2>/dev/null | xargs -r sed -i 's/FloatingActionButton\.mini(/FloatingActionButton.small(/g'
 
           rm -rf android
@@ -97,21 +96,23 @@ jobs:
           rm -rf test
           python3 scripts/patch_android.py
 
-          # 1. ترقية Android Gradle Plugin (AGP) إلى 8.3.2 لحل خطأ androidx.webkit:webkit:1.14.0
-          find android -maxdepth 2 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "build.gradle" -o -name "build.gradle.kts" \)             -exec sed -i -E 's/(com\.android\.application["''']?[[:space:]]+version[[:space:]]+["'''])8\.[0-9]+\.[0-9]+(["'''])/8.3.2/g' {} +             -exec sed -i -E 's/(com\.android\.tools\.build:gradle:)8\.[0-9]+\.[0-9]+/8.3.2/g' {} +
+          # Upgrade Android Gradle Plugin to 8.3.2
+          find android -maxdepth 2 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "build.gradle" -o -name "build.gradle.kts" \) \
+            -exec sed -i -E 's/(com\.android\.application["''']?[[:space:]]+version[[:space:]]+["'''])8\.[0-9]+\.[0-9]+(["'''])/\18.3.2\2/g' {} + \
+            -exec sed -i -E 's/(com\.android\.tools\.build:gradle:)8\.[0-9]+\.[0-9]+/\18.3.2/g' {} +
 
-          # 2. ترقية Gradle Wrapper إلى 8.7 ليتوافق مع AGP 8.3.2
+          # Upgrade Gradle Wrapper to 8.7
           if [ -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
             sed -i -E 's|gradle-8\.[0-9]+(\.[0-9]+)?-all\.zip|gradle-8.7-all.zip|g' android/gradle/wrapper/gradle-wrapper.properties
             sed -i -E 's|gradle-8\.[0-9]+(\.[0-9]+)?-bin\.zip|gradle-8.7-bin.zip|g' android/gradle/wrapper/gradle-wrapper.properties
           fi
 
-          # 3. ضبط compileSdk = 35 و targetSdk = 35 لحل تحذيرات الحزم
+          # Set compileSdk = 35 and targetSdk = 35
           APP_GRADLE=$(ls android/app/build.gradle* | head -n 1)
           sed -i -E 's/compileSdk[[:space:]]*=?[[:space:]]*(flutter\.compileSdkVersion|[0-9]+)/compileSdk = 35/g' "$APP_GRADLE"
           sed -i -E 's/targetSdk[[:space:]]*=?[[:space:]]*(flutter\.targetSdkVersion|[0-9]+)/targetSdk = 35/g' "$APP_GRADLE"
 
-          # 4. حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
+          # Enable Edge-to-Edge Notch Cutout support
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
 
       - name: 9. Configure Android Release Signing
@@ -126,7 +127,7 @@ jobs:
           STORE_PASS="$KEYSTORE_PASSWORD"
           if [ -z "$STORE_PASS" ]; then
             STORE_PASS="$(openssl rand -hex 16)"
-            echo "::warning::KEYSTORE_PASSWORD غير مضبوط — سيُولَّد مفتاح مؤقت لهذا البناء فقط (لن يمكن التحديث فوق نسخ سابقة). أضف الأسرار الأربعة."
+            echo "::warning::KEYSTORE_PASSWORD not set - generating temporary key."
           fi
           KEY_PASS="${KEY_PASSWORD:-$STORE_PASS}"
 
@@ -141,7 +142,7 @@ jobs:
           fi
 
           if [ "$VALID" != "1" ]; then
-            echo "::warning::المفتاح/كلمة المرور لا يتطابقان — جاري توليد مفتاح جديد متطابق لضمان استمرار البناء (التوقيع سيختلف عن الإصدارات السابقة)."
+            echo "::warning::Generating new keystore to ensure build continues."
             rm -f "$KS"
             keytool -genkeypair \
               -keystore "$KS" -alias "$ALIAS_NAME" \
@@ -208,9 +209,9 @@ jobs:
           }
           EOF
           fi
-          echo ">>> تم تجهيز التوقيع الرقمي."
+          echo ">>> Release signing configured."
 
-      - name: 10. Get Packages & Generate Launcher Icons
+      - name: 10. Get Packages and Generate Launcher Icons
         run: |
           flutter pub get
           dart run flutter_launcher_icons
@@ -237,16 +238,16 @@ jobs:
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
-          name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}"
+          name: "المصحف المحفظ الشامل - الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}"
           body: |
-            ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
+            ### التحميل المباشر لتطبيق **المصحف المحفظ الشامل (الفردوس)**
             - **نسخة الهواتف الحديثة (64 بت — الأخف):** `AlMushaf-AlMuhaffiz-arm64.apk`
             - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
             - **للأجهزة القديمة (32 بت):** `AlMushaf-AlMuhaffiz-armv7.apk`
 
-            🔗 رابط ثابت للنسخة الشاملة: `https://github.com/${{ github.repository }}/releases/latest/download/AlMushaf-AlMuhaffiz-Universal.apk`
+            رابط ثابت للنسخة الشاملة: `https://github.com/${{ github.repository }}/releases/latest/download/AlMushaf-AlMuhaffiz-Universal.apk`
 
-            🌐 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://al-firdaws-rust.vercel.app)
+            **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://al-firdaws-rust.vercel.app)
           files: |
             release_output/AlMushaf-AlMuhaffiz-Universal.apk
             release_output/AlMushaf-AlMuhaffiz-arm64.apk
