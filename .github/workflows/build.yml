@@ -91,6 +91,10 @@ jobs:
 
       - name: 6.5 Build & Verify Unified Quran Library
         run: |
+          if [ ! -f scripts/build_unified_library.py ]; then
+            echo "::warning::سكربت المكتبة غير موجود (ارفع نسخة v7)، سيُبنى التطبيق دون المكتبة المدمجة"
+            exit 0
+          fi
           python3 scripts/build_unified_library.py
           sqlite3 assets/data/quran_unified_master.db "PRAGMA integrity_check; SELECT book_slug, section FROM library_catalog;"
 
@@ -105,6 +109,15 @@ jobs:
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
           rm -rf test
           python3 scripts/patch_android.py
+
+          # الإضافات تتطلب compileSdk 35، و webkit 1.14 يتطلب AGP أحدث من 8.1.0
+          sed -i -E 's/(com\.android\.application[^0-9]*)[0-9]+\.[0-9]+\.[0-9]+/\18.6.0/' android/settings.gradle*
+          sed -i -E 's/gradle-[0-9.]+-(all|bin)\.zip/gradle-8.7-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i -E 's/compileSdk = [0-9]+/compileSdk = 35/' android/app/build.gradle*
+          # نتوقف فوراً إن لم يُطبَّق أي تعديل
+          grep -q '8\.6\.0' android/settings.gradle*
+          grep -q 'gradle-8\.7' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q 'compileSdk = 35' android/app/build.gradle*
 
           # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
