@@ -84,10 +84,15 @@ jobs:
             assets/data
             assets/fonts/qpc_v4_tajweed
             build_cache/meta
-          key: mushaf-assets-v3-${{ hashFiles('scripts/build_quran_data.py', 'scripts/fetch_fonts.py') }}
+          key: mushaf-assets-v3-${{ hashFiles('scripts/build_quran_data.py', 'scripts/fetch_fonts.py', 'scripts/build_unified_library.py') }}
 
       - name: 6. Fetch Mushaf Data (604 pages) from Quran.com API
         run: python3 scripts/build_quran_data.py
+
+      - name: 6.5 Build & Verify Unified Quran Library
+        run: |
+          python3 scripts/build_unified_library.py
+          sqlite3 assets/data/quran_unified_master.db "PRAGMA integrity_check; SELECT book_slug, section FROM library_catalog;"
 
       - name: 7. Fetch & Verify Official KFGQPC Tajweed Fonts
         env:
@@ -100,34 +105,6 @@ jobs:
           flutter create . --platforms=android --org com.alfirdaws --project-name almushaf_almuhaffiz
           rm -rf test
           python3 scripts/patch_android.py
-
-          # 1. تحديث إصدار Android Gradle Plugin إلى 8.2.2 ورفع compileSdk إلى 35 باستخدام Python لتجنب تعارض علامات التنصيص
-          python3 - <<'PYEOF'
-          import glob, re
-
-          for p in glob.glob("android/settings.gradle*"):
-              with open(p, "r", encoding="utf-8") as f:
-                  s = f.read()
-              s = re.sub(r"""(com\.android\.application["']\s*version\s*["'])8\.[0-9]+\.[0-9]+""", r"\g<1>8.2.2", s)
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(s)
-
-          for p in glob.glob("android/app/build.gradle*"):
-              with open(p, "r", encoding="utf-8") as f:
-                  s = f.read()
-              s = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|[0-9]+)", "compileSdk = 35", s)
-              s = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|[0-9]+)", "compileSdkVersion 35", s)
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(s)
-          PYEOF
-
-          # 2. تحديث Gradle Wrapper إلى 8.4 ليتوافق مع Java 17 و AGP 8.2.2
-          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-all\.zip/gradle-8.4-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
-          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-bin\.zip/gradle-8.4-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
-
-          # 3. تعطيل Jetifier لحل خطأ Unsupported class file major version 65
-          sed -i 's/android.enableJetifier=true/android.enableJetifier=false/g' android/gradle.properties
-          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=false" >> android/gradle.properties
 
           # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
