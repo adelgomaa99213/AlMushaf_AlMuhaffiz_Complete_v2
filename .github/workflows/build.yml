@@ -6,6 +6,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      apk_name:
+        description: 'اسم ملف APK (بدون .apk)'
+        required: false
+        default: 'الشامل'
+      app_name:
+        description: 'اسم التطبيق على الهاتف (اتركه فارغاً للإبقاء على الحالي)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -13,6 +22,11 @@ permissions:
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # عند الدفع (push) يُؤخذ الاسم من Settings > Variables إن وُجد
+  APK_NAME: ${{ inputs.apk_name || vars.APK_NAME || 'الشامل' }}
+  APP_NAME: ${{ inputs.app_name || vars.APP_NAME || '' }}
 
 jobs:
   build_and_release:
@@ -23,32 +37,38 @@ jobs:
     steps:
       - name: 1. Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: 2. Auto-Unzip Project or Assets Archives
+      - name: 2. Auto-Unzip Any Archive
         run: |
-          shopt -s nullglob
-          for zipfile in ./*.zip; do
+          shopt -s nullglob dotglob
+          # الأقدم أولاً حتى يغلب أحدث ملف مرفوع، أياً كان اسمه
+          mapfile -t ZIPS < <(for z in ./*.zip; do
+            printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$z")" "$z"
+          done | sort -n -k1,1 | cut -f2-)
+          for zipfile in "${ZIPS[@]}"; do
             echo ">>> فك ضغط $zipfile"
-            unzip -o -q "$zipfile" -d .
-            rm -f "$zipfile"
+            TMP=$(mktemp -d)
+            unzip -o -q "$zipfile" -d "$TMP"
+            # المشروع قد يكون داخل مجلد فرعي
+            PUBSPEC=$(find "$TMP" -name pubspec.yaml -not -path '*/__MACOSX/*' -printf '%d\t%p\n' | sort -n | head -n 1 | cut -f2-)
+            if [ -n "$PUBSPEC" ]; then
+              cp -a "$(dirname "$PUBSPEC")"/. ./
+            else
+              echo "::warning::$zipfile لا يحتوي مشروعاً، سيُفك في الجذر"
+              cp -a "$TMP"/. ./
+            fi
+            rm -rf "$TMP" "$zipfile"
           done
 
-          if [ ! -f "pubspec.yaml" ]; then
-            PUBSPEC_PATH=$(find . -maxdepth 3 -name "pubspec.yaml" -not -path "./.git/*" | head -n 1)
-            if [ -n "$PUBSPEC_PATH" ]; then
-              SUBDIR=$(dirname "$PUBSPEC_PATH")
-              echo ">>> نقل المشروع من $SUBDIR إلى الجذر"
-              cp -a "$SUBDIR"/. ./
-            fi
-          fi
-
-          if [ ! -f "pubspec.yaml" ]; then
-            echo "::error::لم يتم العثور على pubspec.yaml بعد فك الضغط"
+          if [ ! -f pubspec.yaml ]; then
+            echo "::error::لم يتم العثور على pubspec.yaml"
             exit 1
           fi
 
-          if [ -d "assets" ]; then
-            find assets -type f -name "*.zip" | while read -r asset_zip; do
+          if [ -d assets ]; then
+            find assets -type f -name "*.zip" -print0 | while IFS= read -r -d '' asset_zip; do
               unzip -o -q "$asset_zip" -d "$(dirname "$asset_zip")"
               rm -f "$asset_zip"
             done
@@ -91,12 +111,8 @@ jobs:
 
       - name: 6.5 Build & Verify Unified Quran Library
         run: |
-          if [ ! -f scripts/build_unified_library.py ]; then
-            echo "::warning::سكربت المكتبة غير موجود (ارفع نسخة v7)، سيُبنى التطبيق دون المكتبة المدمجة"
-            exit 0
-          fi
           python3 scripts/build_unified_library.py
-          sqlite3 assets/data/quran_unified_master.db "PRAGMA integrity_check; SELECT book_slug, section FROM library_catalog;"
+          python3 -c "import sqlite3; d=sqlite3.connect('assets/data/quran_unified_master.db'); print(d.execute('PRAGMA integrity_check').fetchone()[0]); print(d.execute('SELECT book_slug FROM library_catalog').fetchall())"
 
       - name: 7. Fetch & Verify Official KFGQPC Tajweed Fonts
         env:
@@ -110,14 +126,48 @@ jobs:
           rm -rf test
           python3 scripts/patch_android.py
 
-          # الإضافات تتطلب compileSdk 35، و webkit 1.14 يتطلب AGP أحدث من 8.1.0
-          sed -i -E 's/(com\.android\.application[^0-9]*)[0-9]+\.[0-9]+\.[0-9]+/\18.6.0/' android/settings.gradle*
-          sed -i -E 's/gradle-[0-9.]+-(all|bin)\.zip/gradle-8.7-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
-          sed -i -E 's/compileSdk = [0-9]+/compileSdk = 35/' android/app/build.gradle*
-          # نتوقف فوراً إن لم يُطبَّق أي تعديل
-          grep -q '8\.6\.0' android/settings.gradle*
-          grep -q 'gradle-8\.7' android/gradle/wrapper/gradle-wrapper.properties
-          grep -q 'compileSdk = 35' android/app/build.gradle*
+          # اسم التطبيق على الهاتف (إن طُلب)
+          if [ -n "$APP_NAME" ]; then
+            python3 - <<'PY'
+          import os, re
+          from xml.sax.saxutils import escape
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          name = escape(os.environ['APP_NAME'], {'"': '&quot;'})
+          name = name.replace("'", "\\'")
+          s, n = re.subn(r'android:label="[^"]*"', lambda m: 'android:label="%s"' % name, s, count=1)
+          assert n == 1, 'android:label not found'
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          fi
+
+          # 1. تحديث إصدار Android Gradle Plugin إلى 8.2.2 ورفع compileSdk إلى 35 باستخدام Python لتجنب تعارض علامات التنصيص
+          python3 -c '
+          import glob, re
+
+          for p in glob.glob("android/settings.gradle*"):
+              with open(p, "r", encoding="utf-8") as f:
+                  s = f.read()
+              s = re.sub(r"(com\.android\.application[\"\x27]\s*version\s*[\"\x27])8\.[0-9]+\.[0-9]+", r"\g<1>8.2.2", s)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
+
+          for p in glob.glob("android/app/build.gradle*"):
+              with open(p, "r", encoding="utf-8") as f:
+                  s = f.read()
+              s = re.sub(r"compileSdk\s*=?\s*(?:flutter\.compileSdkVersion|[0-9]+)", "compileSdk = 35", s)
+              s = re.sub(r"compileSdkVersion\s+(?:flutter\.compileSdkVersion|[0-9]+)", "compileSdkVersion 35", s)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
+          '
+
+          # 2. تحديث Gradle Wrapper إلى 8.4 ليتوافق مع Java 17 و AGP 8.2.2
+          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-all\.zip/gradle-8.4-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i -E 's/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-bin\.zip/gradle-8.4-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+
+          # 3. تعطيل Jetifier لحل خطأ Unsupported class file major version 65
+          sed -i 's/android.enableJetifier=true/android.enableJetifier=false/g' android/gradle.properties
+          grep -q "android.enableJetifier" android/gradle.properties || echo "android.enableJetifier=false" >> android/gradle.properties
 
           # حقن دعم وضع ملء الشاشة الحقيقي (النوتش / الكاميرا الأمامية) في أندرويد
           find android/app/src/main/res -name "styles.xml" -exec sed -i 's|</style>|    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>|g' {} +
@@ -223,22 +273,30 @@ jobs:
           flutter pub get
           dart run flutter_launcher_icons
 
-      - name: 11. Build Release APKs (Universal + per-ABI)
+      - name: 11. Build Release APKs (Universal)
         run: |
           VERSION_NAME="1.1.${{ github.run_number }}"
           BUILD_NUMBER="${{ github.run_number }}"
           DEFS="--dart-define=APP_VERSION=$VERSION_NAME --dart-define=BUILD_NUMBER=$BUILD_NUMBER"
           flutter build apk --release --build-name="$VERSION_NAME" --build-number="$BUILD_NUMBER" $DEFS
-          flutter build apk --release --split-per-abi --build-name="$VERSION_NAME" --build-number="$BUILD_NUMBER" $DEFS
 
       - name: 12. Prepare Release Artifacts
+        id: apk
         run: |
+          SAFE=$(printf '%s' "$APK_NAME" | tr -d '\r\n' | tr ' /\\:*?"<>|[]' '-')
+          FILE="${SAFE:-app}-v1.1.${{ github.run_number }}.apk"
           mkdir -p release_output
-          cp build/app/outputs/flutter-apk/app-release.apk release_output/AlMushaf-AlMuhaffiz-Universal.apk
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_output/AlMushaf-AlMuhaffiz-arm64.apk
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk release_output/AlMushaf-AlMuhaffiz-armv7.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "release_output/$FILE"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
           ls -lh release_output
-          (cd release_output && sha256sum *.apk)
+          (cd release_output && sha256sum -- *.apk)
+
+      # يبقى الملف باسمه العربي هنا حتى لو غيّره GitHub في الإصدارات
+      - name: 12.5 Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: release_output/*.apk
 
       - name: 13. Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -248,18 +306,23 @@ jobs:
           name: "المصحف المحفِّظ الشَّامِل — الإصدار ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}"
           body: |
             ### التحميل المباشر لتطبيق **المصحف المحفِّظ الشَّامِل (الفردوس)**
-            - **نسخة الهواتف الحديثة (64 بت — الأخف):** `AlMushaf-AlMuhaffiz-arm64.apk`
-            - **النسخة الشاملة لجميع أجهزة أندرويد:** `AlMushaf-AlMuhaffiz-Universal.apk`
-            - **للأجهزة القديمة (32 بت):** `AlMushaf-AlMuhaffiz-armv7.apk`
-
-            🔗 رابط ثابت للنسخة الشاملة: `https://github.com/${{ github.repository }}/releases/latest/download/AlMushaf-AlMuhaffiz-Universal.apk`
+            - **النسخة الشاملة لجميع أجهزة أندرويد:** `${{ steps.apk.outputs.file }}`
 
             🌐 **الموقع الرسمي للمطور:** [الفردوس لتطبيقات الأندرويد](https://al-firdaws-rust.vercel.app)
           files: |
-            release_output/AlMushaf-AlMuhaffiz-Universal.apk
-            release_output/AlMushaf-AlMuhaffiz-arm64.apk
-            release_output/AlMushaf-AlMuhaffiz-armv7.apk
+            release_output/*.apk
           fail_on_unmatched_files: true
           make_latest: true
           draft: false
           prerelease: false
+
+      # GitHub قد يحذف الحروف العربية من اسم ملف الإصدار، فنضبط الاسم الظاهر
+      - name: 14. Set Arabic Display Name
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.apk.outputs.file }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.1.{0}', github.run_number) }}
+        run: |
+          ID=$(gh api "repos/${{ github.repository }}/releases/tags/$TAG" --jq '.assets[] | select(.name | endswith(".apk")) | .id' | head -n 1)
+          gh api -X PATCH "repos/${{ github.repository }}/releases/assets/$ID" -f label="$NAME"
